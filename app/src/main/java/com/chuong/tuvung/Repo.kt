@@ -9,11 +9,30 @@ import java.time.LocalDate
 /** Đọc danh sách từ (assets/words.json) và lưu tiến độ học vào bộ nhớ trong của app. */
 class Repo(private val context: Context) {
 
-    val words: List<Word> by lazy { loadWords() }
-    val byId: Map<Int, Word> by lazy { words.associateBy { it.id } }
+    companion object { const val CUSTOM_BASE = 100000 }
+
+    private val base: List<Word> by lazy { loadWords() }
+
+    /** Từ bạn tự thêm từ bài đọc (lưu chung với tiến độ, nên sao lưu/khôi phục luôn). */
+    private val custom = mutableListOf<Word>()
+    private var allCache: List<Word>? = null
+    private var idCache: Map<Int, Word>? = null
+
+    val words: List<Word> get() = allCache ?: (base + custom).also { allCache = it }
+    val byId: Map<Int, Word> get() = idCache ?: words.associateBy { it.id }.also { idCache = it }
 
     private val file = File(context.filesDir, "progress.json")
     val cards: MutableMap<Int, Card> = loadCards()
+
+    /** Thêm một từ tự tạo và đưa vào ôn ngay hôm nay. */
+    fun addCustom(en: String, vi: String, type: String, ex: String): Word {
+        val id = maxOf(CUSTOM_BASE, (custom.maxOfOrNull { it.id } ?: CUSTOM_BASE)) + 1
+        val w = Word(id = id, en = listOf(en), type = type, vi = vi, ex = ex)
+        custom += w
+        allCache = null; idCache = null
+        set(id, Card(1, today()))
+        return w
+    }
 
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     var voiceUk: Boolean
@@ -48,7 +67,7 @@ class Repo(private val context: Context) {
 
     private fun loadCards(): MutableMap<Int, Card> =
         try {
-            if (file.exists()) parseCards(file.readText()) else mutableMapOf()
+            if (file.exists()) parse(file.readText()) else mutableMapOf()
         } catch (e: Exception) {
             mutableMapOf()
         }
@@ -69,23 +88,39 @@ class Repo(private val context: Context) {
     fun toJson(): String {
         val items = JSONObject()
         for ((id, c) in cards) items.put(id.toString(), JSONObject().put("l", c.level).put("d", c.due))
-        return JSONObject().put("app", "tuvung").put("v", 1).put("items", items).toString()
+        val extra = JSONArray()
+        for (w in custom) extra.put(
+            JSONObject().put("id", w.id).put("en", JSONArray(w.en)).put("type", w.type).put("vi", w.vi).put("ex", w.ex)
+        )
+        return JSONObject().put("app", "tuvung").put("v", 1).put("items", items).put("custom", extra).toString()
     }
 
     /** Thay toàn bộ tiến độ bằng nội dung file sao lưu. Trả về số từ đã nhập. */
     fun importJson(text: String): Int {
-        val parsed = parseCards(text)
+        val parsed = parse(text)
         cards.clear(); cards.putAll(parsed); save()
         return parsed.size
     }
 
     fun reset() {
-        cards.clear(); save()
+        cards.clear(); custom.clear(); allCache = null; idCache = null; save()
     }
 
-    private fun parseCards(text: String): MutableMap<Int, Card> {
+    /** Đọc tiến độ; đồng thời nạp lại danh sách từ tự thêm (nếu có). */
+    private fun parse(text: String): MutableMap<Int, Card> {
         val root = JSONObject(text)
         require(root.optString("app") == "tuvung") { "Không phải file sao lưu của app" }
+        val extra = root.optJSONArray("custom")
+        custom.clear()
+        if (extra != null) for (i in 0 until extra.length()) {
+            val o = extra.getJSONObject(i)
+            val en = o.getJSONArray("en")
+            custom += Word(
+                id = o.getInt("id"), en = List(en.length()) { en.getString(it) },
+                type = o.optString("type"), vi = o.getString("vi"), ex = o.optString("ex"),
+            )
+        }
+        allCache = null; idCache = null
         val items = root.getJSONObject("items")
         val map = mutableMapOf<Int, Card>()
         for (key in items.keys()) {

@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Tải tin tức (RSS) cho mục "Tin hôm nay" -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- Thu âm giọng đọc để chấm phát âm -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 

@@ -9,11 +9,15 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-enum class Screen { HOME, SESSION, DONE, SETTINGS, SPEAK }
+enum class Screen { HOME, SESSION, DONE, SETTINGS, SPEAK, NEWS, ARTICLE }
 enum class Mode { LEARN, REVIEW }
 
 /** Kết quả của một câu trả lời, hiển thị ở màn hình kết quả. */
@@ -32,6 +36,9 @@ data class HomeStats(
     val levels: IntArray,
     val next: String?,
 )
+
+/** Từ được chạm trong bài đọc. [match] là mục có sẵn trong danh sách (nếu tìm thấy). */
+data class WordPick(val token: String, val sentence: String, val chunk: Int, val range: IntRange, val match: Word?)
 
 class AppVm(app: Application) : AndroidViewModel(app), TextToSpeech.OnInitListener {
 
@@ -249,8 +256,99 @@ class AppVm(app: Application) : AndroidViewModel(app), TextToSpeech.OnInitListen
         if (w == null && mode == Mode.REVIEW && reviewTotal > 0) screen = Screen.DONE
     }
 
+    // ---------- Tin hôm nay ----------
+
+    private val news = NewsRepo(app)
+    var newsList by mutableStateOf(news.articles)
+    var readIds by mutableStateOf(news.read.toSet())
+    var newsLoading by mutableStateOf(false)
+    var newsMessage by mutableStateOf<String?>(null)
+    var newsTopic by mutableStateOf<Topic?>(null)
+    var article by mutableStateOf<Article?>(null)
+    var chunks by mutableStateOf<List<String>>(emptyList())
+    var chunkIndex by mutableIntStateOf(0)
+    var pick by mutableStateOf<WordPick?>(null)
+    private var vocab: Vocab? = null
+
+    fun openNews() {
+        clearSpeech()
+        pick = null
+        screen = Screen.NEWS
+        if (news.isStale()) refreshNews()
+    }
+
+    fun refreshNews() {
+        if (newsLoading) return
+        newsLoading = true
+        newsMessage = null
+        viewModelScope.launch {
+            val failed = withContext(Dispatchers.IO) {
+                runCatching { news.refresh() }.getOrElse { SOURCES.map { it.name } }
+            }
+            newsLoading = false
+            newsList = news.articles
+            readIds = news.read.toSet()
+            newsMessage = when {
+                failed.isEmpty() -> null
+                failed.size == SOURCES.size -> "Không tải được tin. Kiểm tra mạng rồi bấm tải lại."
+                else -> "Chưa tải được: " + failed.joinToString(", ")
+            }
+        }
+    }
+
+    fun openArticle(a: Article) {
+        clearSpeech()
+        pick = null
+        article = a
+        chunks = TextKit.chunks(a.paragraphs)
+        chunkIndex = 0
+        news.markRead(a.id)
+        readIds = news.read.toSet()
+        screen = Screen.ARTICLE
+    }
+
+    fun moveChunk(delta: Int) {
+        clearSpeech()
+        pick = null
+        chunkIndex = (chunkIndex + delta).coerceIn(0, (chunks.size - 1).coerceAtLeast(0))
+    }
+
+    fun backToNews() {
+        clearSpeech()
+        pick = null
+        screen = Screen.NEWS
+    }
+
+    fun speakText(text: String) = say(text, "t${text.hashCode()}")
+
+    fun pickWord(chunkText: String, range: IntRange) {
+        val token = chunkText.substring(range.first, range.last + 1)
+        val v = vocab ?: Vocab(repo.words).also { vocab = it }
+        pick = WordPick(token, TextKit.sentenceAt(chunkText, range.first), chunkIndex, range, v.lookup(token))
+    }
+
+    fun cardOf(w: Word): Card? = repo.cards[w.id]
+
+    /** Đưa từ có sẵn vào lượt ôn hôm nay (từ mới thì bắt đầu ở Cấp 1). */
+    fun queueToday(w: Word) {
+        val level = repo.cards[w.id]?.level?.takeIf { it >= 1 } ?: 1
+        repo.set(w.id, Card(level, repo.today()))
+        version++
+        pick = null
+        toast("Đã đưa “${w.en.first()}” vào ôn hôm nay")
+    }
+
+    fun addCustomWord(en: String, vi: String, type: String, example: String) {
+        val w = repo.addCustom(en.trim().lowercase(), vi.trim(), type.trim(), example.trim())
+        vocab = null
+        version++
+        pick = null
+        toast("Đã thêm “${w.en.first()}” vào ôn hôm nay")
+    }
+
     fun goHome() {
         clearSpeech()
+        pick = null
         answer = null
         current = null
         input = ""

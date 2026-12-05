@@ -1,7 +1,9 @@
 package com.chuong.tuvung
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -12,6 +14,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,9 +43,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -70,12 +78,15 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -142,6 +153,8 @@ fun App(vm: AppVm) {
                 Screen.DONE -> Done(vm)
                 Screen.SETTINGS -> Settings(vm)
                 Screen.SPEAK -> Practice(vm)
+                Screen.NEWS -> NewsList(vm)
+                Screen.ARTICLE -> ArticleView(vm)
             }
         }
     }
@@ -200,7 +213,10 @@ fun Home(vm: AppVm) {
             Primary("Học từ mới", Modifier.fillMaxWidth()) { vm.startLearn() }
         }
         Spacer(Modifier.height(12.dp))
-        Secondary("Luyện phát âm", Modifier.fillMaxWidth()) { vm.startPractice() }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Secondary("Phát âm", Modifier.weight(1f)) { vm.startPractice() }
+            Secondary("Tin hôm nay", Modifier.weight(1f)) { vm.openNews() }
+        }
     }
 }
 
@@ -630,6 +646,244 @@ fun Practice(vm: AppVm) {
     }
 }
 
+// ---------------------------------------------------------------- Tin hôm nay
+
+@Composable
+fun NewsList(vm: AppVm) {
+    BackHandler { vm.goHome() }
+    val list = vm.newsList.filter { vm.newsTopic == null || it.topic == vm.newsTopic }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { vm.goHome() }) { Icon(Icons.Filled.Close, contentDescription = "Đóng", tint = Ink) }
+            Text("Tin hôm nay", fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            if (vm.newsLoading) {
+                CircularProgressIndicator(color = Ink, strokeWidth = 2.dp, modifier = Modifier.padding(12.dp).size(24.dp))
+            } else {
+                IconButton(onClick = { vm.refreshNews() }) { Icon(Icons.Filled.Refresh, contentDescription = "Tải lại", tint = Ink) }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Track).padding(4.dp)) {
+            Segment("Tất cả", vm.newsTopic == null, Modifier.weight(1f)) { vm.newsTopic = null }
+            for (t in Topic.entries) Segment(t.label, vm.newsTopic == t, Modifier.weight(1f)) { vm.newsTopic = t }
+        }
+        vm.newsMessage?.let {
+            Spacer(Modifier.height(12.dp))
+            Text(it, fontSize = 13.sp, color = Bad)
+        }
+        Spacer(Modifier.height(8.dp))
+        if (list.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Label(if (vm.newsLoading) "Đang tải tin…" else "Chưa có tin. Bấm nút tải lại ở góc trên.")
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                items(list, key = { it.id }) { a ->
+                    val read = a.id in vm.readIds
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .pointerInput(a.id) { detectTapGestures { vm.openArticle(a) } }
+                            .padding(vertical = 16.dp),
+                    ) {
+                        Label("${a.source} · ${a.topic.label} · ${ago(a.date)}")
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            a.title, fontSize = 17.sp, lineHeight = 24.sp,
+                            fontWeight = if (read) FontWeight.Normal else FontWeight.SemiBold,
+                            color = if (read) Muted else Ink, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Label("Khoảng ${((a.words + 149) / 150).coerceAtLeast(1)} phút đọc" + if (read) " · đã mở" else "")
+                    }
+                    HorizontalDivider(color = Line)
+                }
+            }
+        }
+    }
+}
+
+private fun ago(t: Long): String {
+    if (t <= 0) return ""
+    val m = (System.currentTimeMillis() - t) / 60_000
+    return when {
+        m < 1 -> "vừa xong"
+        m < 60 -> "$m phút trước"
+        m < 24 * 60 -> "${m / 60} giờ trước"
+        m < 48 * 60 -> "hôm qua"
+        else -> java.time.Instant.ofEpochMilli(t).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+            .format(java.time.format.DateTimeFormatter.ofPattern("dd/MM"))
+    }
+}
+
+@Composable
+fun ArticleView(vm: AppVm) {
+    BackHandler { vm.backToNews() }
+    val a = vm.article ?: return
+    val context = LocalContext.current
+    val listen = rememberMic(vm)
+    val chunk = vm.chunks.getOrNull(vm.chunkIndex) ?: ""
+    val total = vm.chunks.size
+    val last = vm.chunkIndex >= total - 1
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { vm.backToNews() }) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Quay lại", tint = Ink)
+            }
+            Text(a.source, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+            Label("${vm.chunkIndex + 1} / $total")
+        }
+        Spacer(Modifier.height(4.dp))
+        Bar(if (total == 0) 0f else (vm.chunkIndex + 1f) / total)
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Spacer(Modifier.height(4.dp))
+            Text(a.title, fontSize = 15.sp, lineHeight = 21.sp, color = Muted, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Soft).padding(16.dp)) {
+                TappableText(vm, chunk)
+                Spacer(Modifier.height(12.dp))
+                Label("Chạm vào một từ để tra nghĩa hoặc thêm vào ôn")
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SpeakButton("Nghe đoạn này") { vm.speakText(chunk) }
+                Spacer(Modifier.width(12.dp))
+                MicChip("Đọc đoạn này", vm.listening && vm.speakTarget == chunk, Modifier.weight(1f)) { listen(chunk) }
+            }
+            if (vm.speakTarget == chunk) SpeechPanel(vm, chunk)
+            vm.pick?.let { p -> if (p.chunk == vm.chunkIndex) WordCard(vm, p) }
+            Column {
+                Label(listOf("Nguồn: ${a.source}", a.author.ifBlank { null }, sourceLicense(a.source)).filterNotNull().joinToString(" · "))
+                TextButton(
+                    onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(a.link))) } },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                ) { Text("Mở bài gốc", fontSize = 13.sp, color = Ink, textDecoration = TextDecoration.Underline) }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Secondary("Trước", Modifier.weight(1f), enabled = vm.chunkIndex > 0) { vm.moveChunk(-1) }
+            Primary(if (last) "Xong" else "Tiếp", Modifier.weight(2f)) { if (last) vm.backToNews() else vm.moveChunk(1) }
+        }
+    }
+}
+
+private fun sourceLicense(name: String) = SOURCES.firstOrNull { it.name == name }?.license
+
+/** Đoạn văn chạm được từng từ; từ đang chọn được tô nền. */
+@Composable
+private fun TappableText(vm: AppVm, text: String) {
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val sel = vm.pick?.takeIf { it.chunk == vm.chunkIndex }?.range
+    val styled = buildAnnotatedString {
+        append(text)
+        if (sel != null && sel.last < text.length) {
+            addStyle(SpanStyle(background = Color(0xFFFFE9A8), fontWeight = FontWeight.SemiBold), sel.first, sel.last + 1)
+        }
+    }
+    Text(
+        styled, fontSize = 19.sp, lineHeight = 30.sp, color = Ink,
+        onTextLayout = { layout = it },
+        modifier = Modifier.fillMaxWidth().pointerInput(text) {
+            detectTapGestures { pos ->
+                val l = layout ?: return@detectTapGestures
+                TextKit.wordAt(text, l.getOffsetForPosition(pos))?.let { vm.pickWord(text, it) }
+            }
+        },
+    )
+}
+
+/** Thẻ tra từ: từ có sẵn thì đưa vào ôn; từ mới thì nhập nghĩa để thêm. */
+@Composable
+private fun WordCard(vm: AppVm, p: WordPick) {
+    val context = LocalContext.current
+    run {
+        run {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .border(1.dp, Line, RoundedCornerShape(12.dp)).padding(16.dp),
+            ) {
+                val w = p.match
+                if (w != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(w.en.joinToString(", "), fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                listOfNotNull(w.type.ifBlank { null }, w.level.ifBlank { null }, w.vi).joinToString(" · "),
+                                fontSize = 15.sp, color = Muted,
+                            )
+                        }
+                        SpeakButton("Nghe từ", background = Color.White) { vm.speak(w) }
+                        IconButton(onClick = { vm.pick = null }) { Icon(Icons.Filled.Close, contentDescription = "Đóng", tint = Muted) }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    val c = vm.cardOf(w)
+                    val today = vm.repo.today()
+                    val status = when {
+                        c == null || c.level < 1 -> "Chưa học"
+                        c.level >= Srs.MASTERED -> "Đã thuộc"
+                        else -> "Đang ở Cấp ${c.level}"
+                    }
+                    Label(status)
+                    Spacer(Modifier.height(12.dp))
+                    if (c != null && c.level >= 1 && c.due <= today) {
+                        Text("Đã có trong lượt ôn hôm nay.", fontSize = 14.sp, color = Good)
+                    } else {
+                        Primary("Thêm vào ôn hôm nay", Modifier.fillMaxWidth()) { vm.queueToday(w) }
+                    }
+                } else {
+                    var en by remember(p) { mutableStateOf(p.token.lowercase()) }
+                    var vi by remember(p) { mutableStateOf("") }
+                    var type by remember(p) { mutableStateOf("") }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(p.token, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                            Spacer(Modifier.height(4.dp))
+                            Label("Chưa có trong danh sách Oxford – nhập nghĩa để tự thêm")
+                        }
+                        IconButton(onClick = { vm.pick = null }) { Icon(Icons.Filled.Close, contentDescription = "Đóng", tint = Muted) }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    SmallField(en, { en = it }, "Từ tiếng Anh (dạng gốc)")
+                    Spacer(Modifier.height(8.dp))
+                    SmallField(vi, { vi = it }, "Nghĩa tiếng Việt")
+                    Spacer(Modifier.height(8.dp))
+                    SmallField(type, { type = it }, "Loại từ (không bắt buộc)")
+                    Spacer(Modifier.height(8.dp))
+                    Label("Câu ví dụ: ${p.sentence}")
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Secondary("Tra Google Dịch", Modifier.weight(1f)) {
+                            val url = "https://translate.google.com/?sl=en&tl=vi&op=translate&text=" + Uri.encode(p.token)
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        }
+                        Primary("Thêm", Modifier.weight(1f), enabled = en.isNotBlank() && vi.isNotBlank()) {
+                            vm.addCustomWord(en, vi, type, p.sentence)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmallField(value: String, onChange: (String) -> Unit, hint: String) {
+    OutlinedTextField(
+        value = value, onValueChange = onChange, singleLine = true,
+        placeholder = { Text(hint, color = Faint, fontSize = 15.sp) },
+        textStyle = TextStyle(fontSize = 15.sp, color = Ink),
+        shape = RoundedCornerShape(10.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = Ink, unfocusedBorderColor = Line, cursorColor = Ink,
+            focusedContainerColor = Color.White, unfocusedContainerColor = Color.White,
+        ),
+        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Next),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
 // ---------------------------------------------------------------- Hết phiên ôn
 
 @Composable
@@ -806,9 +1060,10 @@ private fun Primary(text: String, modifier: Modifier, enabled: Boolean = true, o
 }
 
 @Composable
-private fun Secondary(text: String, modifier: Modifier, onClick: () -> Unit) {
+private fun Secondary(text: String, modifier: Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
+        enabled = enabled,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, Line),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink),

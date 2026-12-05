@@ -11,7 +11,9 @@ App cá nhân, tối giản, để học từ vựng tiếng Anh theo phương p
 - **Gõ lại khi sai**: phải gõ đúng đáp án mới qua được câu tiếp theo.
 - **Câu ví dụ**: mỗi từ có một câu ví dụ kèm bản dịch tiếng Việt, từ đang học được in đậm.
 - **Phát âm**: hai nút loa, một nút đọc từ và một nút đọc câu ví dụ. Dùng giọng đọc có sẵn của Android, chạy không cần mạng.
-- **Sao lưu**: xuất và nhập tiến độ học ra file JSON.
+- **Luyện phát âm**: đọc từ hoặc câu ví dụ, app chấm điểm theo nhận dạng giọng nói của Android và tô màu từng từ.
+- **Tin hôm nay**: đọc tin Công nghệ (The Conversation, Global Voices, NASA) và Xe đạp (Cyclingnews, The Inner Ring) qua RSS, chia thành từng đoạn 2–3 câu để nghe mẫu, đọc to và chấm điểm. Chạm vào từ để tra trong danh sách Oxford và đưa vào ôn hôm nay, hoặc tự thêm từ mới kèm nghĩa.
+- **Sao lưu**: xuất và nhập tiến độ học (kèm từ tự thêm) ra file JSON.
 
 ## Build
 
