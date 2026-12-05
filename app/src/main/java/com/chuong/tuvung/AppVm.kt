@@ -13,7 +13,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-enum class Screen { HOME, SESSION, DONE, SETTINGS }
+enum class Screen { HOME, SESSION, DONE, SETTINGS, SPEAK }
 enum class Mode { LEARN, REVIEW }
 
 /** Kết quả của một câu trả lời, hiển thị ở màn hình kết quả. */
@@ -76,6 +76,79 @@ class AppVm(app: Application) : AndroidViewModel(app), TextToSpeech.OnInitListen
     private var ttsReady = false
     private var ttsWarned = false
     private var tts: TextToSpeech? = TextToSpeech(app, this)
+
+    // ---------- Chấm phát âm ----------
+
+    /** Câu (hoặc từ) đang luyện đọc; null = không luyện gì. */
+    var speakTarget by mutableStateOf<String?>(null)
+    var listening by mutableStateOf(false)
+    var partialHeard by mutableStateOf("")
+    var speechResult by mutableStateOf<SpeechScore?>(null)
+    var speechError by mutableStateOf<String?>(null)
+
+    /** Từ đang luyện ở màn hình "Luyện phát âm". */
+    var practiceWord by mutableStateOf<Word?>(null)
+
+    private val speech = SpeechInput(
+        app,
+        partialText = { partialHeard = it },
+        heard = { list ->
+            listening = false
+            val target = speakTarget
+            if (target != null) speechResult = Pronunciation.score(target, list)
+        },
+        failed = { msg -> listening = false; speechError = msg },
+    )
+
+    /** Bấm micro: bắt đầu nghe [target]; bấm lần nữa khi đang nghe thì dừng và chấm. */
+    fun toggleListening(target: String) {
+        if (listening) {
+            speech.stop()
+            return
+        }
+        if (!speech.isAvailable()) {
+            speakTarget = target
+            speechResult = null
+            speechError = "Điện thoại chưa có dịch vụ nhận dạng giọng nói. Hãy cài hoặc cập nhật app Google."
+            return
+        }
+        tts?.stop()
+        speakTarget = target
+        speechResult = null
+        speechError = null
+        partialHeard = ""
+        listening = true
+        speech.start(if (voiceUk) "en-GB" else "en-US")
+    }
+
+    fun permissionDenied(target: String) {
+        speakTarget = target
+        speechResult = null
+        speechError = "Cần cấp quyền micro để luyện phát âm. Vào Cài đặt điện thoại → Ứng dụng → Từ vựng → Quyền."
+    }
+
+    fun clearSpeech() {
+        if (listening) speech.cancel()
+        listening = false
+        speakTarget = null
+        speechResult = null
+        speechError = null
+        partialHeard = ""
+    }
+
+    fun startPractice() {
+        screen = Screen.SPEAK
+        nextPractice()
+    }
+
+    /** Chọn ngẫu nhiên một từ đã học (có câu ví dụ) để luyện đọc; chưa học từ nào thì chọn bất kỳ. */
+    fun nextPractice() {
+        clearSpeech()
+        val learned = repo.cards.filter { it.value.level >= 1 }.keys.mapNotNull { repo.byId[it] }
+            .filter { it.ex.isNotBlank() }
+        val pool = learned.ifEmpty { repo.words.filter { it.ex.isNotBlank() } }
+        practiceWord = pool.randomOrNull()
+    }
 
     // ---------- Thống kê màn hình chính ----------
 
@@ -167,6 +240,7 @@ class AppVm(app: Application) : AndroidViewModel(app), TextToSpeech.OnInitListen
     }
 
     fun nextWord() {
+        clearSpeech()
         answer = null
         input = ""
         retype = ""
@@ -176,6 +250,7 @@ class AppVm(app: Application) : AndroidViewModel(app), TextToSpeech.OnInitListen
     }
 
     fun goHome() {
+        clearSpeech()
         answer = null
         current = null
         input = ""
@@ -253,6 +328,7 @@ class AppVm(app: Application) : AndroidViewModel(app), TextToSpeech.OnInitListen
         Toast.makeText(getApplication(), msg, Toast.LENGTH_LONG).show()
 
     override fun onCleared() {
+        speech.destroy()
         tts?.shutdown()
         tts = null
     }

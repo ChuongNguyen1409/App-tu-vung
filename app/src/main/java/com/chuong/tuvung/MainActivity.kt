@@ -1,5 +1,7 @@
 package com.chuong.tuvung
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -68,6 +70,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
@@ -83,6 +86,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
 import java.time.LocalDate
 
 private val Ink = Color(0xFF111111)
@@ -137,6 +141,7 @@ fun App(vm: AppVm) {
                 Screen.SESSION -> Session(vm)
                 Screen.DONE -> Done(vm)
                 Screen.SETTINGS -> Settings(vm)
+                Screen.SPEAK -> Practice(vm)
             }
         }
     }
@@ -194,6 +199,8 @@ fun Home(vm: AppVm) {
         } else {
             Primary("Học từ mới", Modifier.fillMaxWidth()) { vm.startLearn() }
         }
+        Spacer(Modifier.height(12.dp))
+        Secondary("Luyện phát âm", Modifier.fillMaxWidth()) { vm.startPractice() }
     }
 }
 
@@ -366,6 +373,7 @@ fun ColumnScope.ResultView(vm: AppVm, a: Answer) {
                 }
             }
         }
+        ReadAloud(vm, a.word)
         if (a.outcome == Outcome.TYPO) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Soft).padding(16.dp)) {
                 Label("Bạn gõ: ${a.typed}")
@@ -445,6 +453,180 @@ private fun highlight(sentence: String, answers: List<String>): AnnotatedString 
     return buildAnnotatedString {
         append(sentence)
         if (hit != null) addStyle(SpanStyle(fontWeight = FontWeight.SemiBold), hit.first, hit.second)
+    }
+}
+
+// ---------------------------------------------------------------- Phát âm
+
+/** Hai nút micro "Đọc từ" / "Đọc câu" + bảng kết quả chấm. */
+@Composable
+private fun ReadAloud(vm: AppVm, w: Word) {
+    val listen = rememberMic(vm)
+    val wordTarget = w.en.first()
+    Column(Modifier.fillMaxWidth()) {
+        Label("Luyện phát âm")
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            MicChip("Đọc từ", vm.listening && vm.speakTarget == wordTarget, Modifier.weight(1f)) { listen(wordTarget) }
+            if (w.ex.isNotBlank()) {
+                MicChip("Đọc câu", vm.listening && vm.speakTarget == w.ex, Modifier.weight(1f)) { listen(w.ex) }
+            }
+        }
+        vm.speakTarget?.let { t ->
+            if (t == wordTarget || t == w.ex) {
+                Spacer(Modifier.height(12.dp))
+                SpeechPanel(vm, t)
+            }
+        }
+    }
+}
+
+/** Trả về hàm bắt đầu/dừng nghe, tự xin quyền micro khi cần. */
+@Composable
+private fun rememberMic(vm: AppVm): (String) -> Unit {
+    val context = LocalContext.current
+    var pending by remember { mutableStateOf("") }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) vm.toggleListening(pending) else vm.permissionDenied(pending)
+    }
+    return { target ->
+        val has = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+        if (has) vm.toggleListening(target) else { pending = target; launcher.launch(Manifest.permission.RECORD_AUDIO) }
+    }
+}
+
+@Composable
+private fun MicChip(text: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, if (active) Ink else Line),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = if (active) Ink else Color.White,
+            contentColor = if (active) Color.White else Ink,
+        ),
+        modifier = modifier.height(48.dp),
+    ) {
+        Icon(MicIcon, contentDescription = null, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(if (active) "Dừng" else text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun SpeechPanel(vm: AppVm, target: String) {
+    run {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .background(Soft).padding(16.dp),
+        ) {
+            val r = vm.speechResult
+            val err = vm.speechError
+            when {
+                vm.listening -> {
+                    Label("Đang nghe… đọc to rồi bấm Dừng (hoặc chờ tự dừng)")
+                    if (vm.partialHeard.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(vm.partialHeard, fontSize = 16.sp, color = Ink)
+                    }
+                }
+                err != null -> Text(err, fontSize = 14.sp, lineHeight = 20.sp, color = Bad)
+                r != null -> {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            "${r.score}", fontSize = 40.sp, lineHeight = 40.sp, fontWeight = FontWeight.SemiBold,
+                            color = if (r.score >= 70) Good else if (r.score >= 40) Ink else Bad,
+                        )
+                        Text("/100", fontSize = 14.sp, color = Muted, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
+                        Spacer(Modifier.width(12.dp))
+                        Text(Pronunciation.verdict(r.score), fontSize = 15.sp, color = Ink, modifier = Modifier.padding(bottom = 4.dp))
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text(marked(r), fontSize = 17.sp, lineHeight = 26.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Label("Máy nghe được: " + r.heard.ifBlank { "(không có)" })
+                }
+                else -> Label(target)
+            }
+        }
+    }
+}
+
+/** Tô xanh từ đọc đúng, đỏ gạch chân từ máy không nhận ra. */
+private fun marked(r: SpeechScore): AnnotatedString = buildAnnotatedString {
+    r.marks.forEachIndexed { i, m ->
+        if (i > 0) append(" ")
+        val start = length
+        append(m.text)
+        addStyle(
+            if (m.ok) SpanStyle(color = Good)
+            else SpanStyle(color = Bad, fontWeight = FontWeight.SemiBold, textDecoration = TextDecoration.Underline),
+            start, length,
+        )
+    }
+}
+
+@Composable
+fun Practice(vm: AppVm) {
+    BackHandler { vm.goHome() }
+    val w = vm.practiceWord
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { vm.goHome() }) {
+                Icon(Icons.Filled.Close, contentDescription = "Đóng", tint = Ink)
+            }
+            Text("Luyện phát âm", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        }
+        if (w == null) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Label("Không có từ nào để luyện.")
+            }
+            return@Column
+        }
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Spacer(Modifier.height(8.dp))
+            Column {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        w.en.joinToString(", "), fontSize = 32.sp, lineHeight = 40.sp,
+                        fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    SpeakButton("Nghe từ") { vm.speak(w) }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    listOfNotNull(w.type.ifBlank { null }, w.level.ifBlank { null }, w.vi).joinToString(" · "),
+                    fontSize = 16.sp, color = Muted,
+                )
+            }
+            if (w.ex.isNotBlank()) {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Soft).padding(16.dp)) {
+                    Label("Câu để đọc")
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(highlight(w.ex, w.en), fontSize = 18.sp, lineHeight = 26.sp, color = Ink)
+                            if (w.exVi.isNotBlank()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(w.exVi, fontSize = 13.sp, lineHeight = 20.sp, color = Muted)
+                            }
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        SpeakButton("Nghe câu", background = Color.White) { vm.speakExample(w) }
+                    }
+                }
+            }
+            ReadAloud(vm, w)
+            Label("Mẹo: nghe mẫu trước, rồi đọc to, rõ, ở nơi yên tĩnh. Điểm dựa trên việc máy nhận ra đúng từng từ.")
+            Spacer(Modifier.height(8.dp))
+        }
+        Spacer(Modifier.height(16.dp))
+        Primary("Câu khác", Modifier.fillMaxWidth()) { vm.nextPractice() }
     }
 }
 
@@ -634,6 +816,25 @@ private fun Secondary(text: String, modifier: Modifier, onClick: () -> Unit) {
     ) {
         Text(text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     }
+}
+
+/** Biểu tượng micro. */
+private val MicIcon: ImageVector by lazy {
+    ImageVector.Builder("mic", 24.dp, 24.dp, 24f, 24f).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(12f, 2.5f)
+            curveTo(10.3f, 2.5f, 9f, 3.8f, 9f, 5.5f); lineTo(9f, 11.5f)
+            curveTo(9f, 13.2f, 10.3f, 14.5f, 12f, 14.5f)
+            curveTo(13.7f, 14.5f, 15f, 13.2f, 15f, 11.5f); lineTo(15f, 5.5f)
+            curveTo(15f, 3.8f, 13.7f, 2.5f, 12f, 2.5f); close()
+        }
+        path(stroke = SolidColor(Color.Black), strokeLineWidth = 1.8f, strokeLineCap = StrokeCap.Round) {
+            moveTo(6f, 11f); curveTo(6f, 14.5f, 8.7f, 17.5f, 12f, 17.5f)
+            curveTo(15.3f, 17.5f, 18f, 14.5f, 18f, 11f)
+            moveTo(12f, 17.5f); lineTo(12f, 21f)
+            moveTo(9f, 21f); lineTo(15f, 21f)
+        }
+    }.build()
 }
 
 /** Biểu tượng loa (vẽ tay để không cần thư viện icon mở rộng). */
